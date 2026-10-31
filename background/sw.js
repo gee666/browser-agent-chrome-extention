@@ -251,7 +251,7 @@ function createDebugLogger(isDebug) {
 async function loadAgentConfig() {
   return await new Promise((resolve, reject) => {
     chrome.storage.local.get(
-      ['provider', 'apiKey', 'model', 'baseUrl', 'maxIterations', 'useVision', 'debugMode', 'inputBackend', 'reasoningLevel', ...DECISION_CONFIG_KEYS],
+      ['provider', 'apiKey', 'model', 'baseUrl', 'maxIterations', 'useVision', 'debugMode', 'inputBackend', 'reasoningLevel', 'captchaAutoSolve', ...DECISION_CONFIG_KEYS],
       (config) => {
         if (chrome.runtime.lastError) {
           reject(new Error(chrome.runtime.lastError.message));
@@ -406,6 +406,7 @@ async function startAgentTask({
       },
       maxIterations,
       useVision: (useVision ?? use_vision ?? config.useVision) !== false,
+      captchaAutoSolve: config.captchaAutoSolve !== false,
       debugLog,
     });
     currentAgent = runAgent;

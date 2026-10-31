@@ -276,7 +276,7 @@ function setStorage(items) {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  const keys = ['provider', 'apiKey', 'model', 'baseUrl', 'maxIterations', 'useVision', 'inputBackend', 'reasoningLevel', ...DECISION_STORAGE_KEYS];
+  const keys = ['provider', 'apiKey', 'model', 'baseUrl', 'maxIterations', 'useVision', 'captchaAutoSolve', 'inputBackend', 'reasoningLevel', ...DECISION_STORAGE_KEYS];
   const [config, piBridgeConfig] = await Promise.all([
     new Promise(r => chrome.storage.local.get(keys, r)),
     readPiBridgeConfig(chrome.storage.local),
@@ -315,6 +315,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const baseUrlInput = document.getElementById('baseUrl');
   const maxIterInput = document.getElementById('maxIterations');
   const useVisionInput = document.getElementById('useVision');
+  const captchaAutoSolveInput = document.getElementById('captchaAutoSolve');
   const reasoningLevelInput = document.getElementById('reasoningLevel');
   const saveBtn      = document.getElementById('save-btn');
   const saveConfirm  = document.getElementById('save-confirm');
@@ -333,6 +334,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   baseUrlInput.value   = config.baseUrl  || '';
   maxIterInput.value   = config.maxIterations || 20;
   useVisionInput.checked = config.useVision !== false;
+  captchaAutoSolveInput.checked = config.captchaAutoSolve !== false;
   reasoningLevelInput.value = config.reasoningLevel || 'medium';
 
   const decisionSettings = initDecisionSettings(document, chrome.runtime, config);
@@ -413,6 +415,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         baseUrl:        baseUrlInput.value.trim(),
         maxIterations:  parseInt(maxIterInput.value, 10) || 20,
         useVision:      useVisionInput.checked,
+        captchaAutoSolve: captchaAutoSolveInput.checked,
         reasoningLevel: reasoningLevelInput.value,
         piBridgeConfig: normalizePiBridgeConfig({
           enabled: piBridgeEnabledInput.checked,

@@ -184,6 +184,14 @@
       <p id="use-vision-hint" class="field-hint">Applies to normal LLM mode only. Jev sends screenshots on demand to the configured decision, fallback, and helper providers, regardless of this setting. Your normal LLM preference is preserved.</p>
     </div>
 
+    <div class="field-group checkbox-group">
+      <label>
+        <input type="checkbox" id="captchaAutoSolve" checked aria-describedby="captcha-autosolve-hint">
+        Auto-solve CAPTCHAs
+      </label>
+      <p id="captcha-autosolve-hint" class="field-hint">Automatically detect and solve Cloudflare Turnstile, Geetest, hCaptcha, and other CAPTCHAs when encountered during tasks.</p>
+    </div>
+
     <div id="form-actions">
       <button id="save-btn">Save Settings</button>
       <span id="save-confirm" role="status" aria-live="polite"></span>
