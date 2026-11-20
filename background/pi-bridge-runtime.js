@@ -18,7 +18,6 @@ const SERIAL_REQUEST_TYPES = [
   'browser_wait_for',
   'browser_get_accessibility_tree',
   'browser_get_performance_metrics',
-  'browser_evaluate_js',
   'browser_run_js',
   'browser_create_tab',
   'browser_navigate',

@@ -217,12 +217,12 @@ test('external JS requests reach the injected rewrite service without raw browse
     },
   });
   try {
-    const read = await runtime.handleRequest({ type: 'browser_evaluate_js', params: { tab_id: 42, expression: 'document.title', world: 'main' } });
+    const read = await runtime.handleRequest({ type: 'browser_run_js', params: { tab_id: 42, code: 'return document.title;', world: 'main' } });
     const run = await runtime.handleRequest({ type: 'browser_run_js', params: { code: 'return args[0];', args: ['Example'], tab_id: 42 } });
     assert.equal(read.value, 'Example');
     assert.equal(run.value, 'Example');
-    assert.equal(calls[0].kind, 'expression');
-    assert.equal(calls[0].source, 'document.title');
+    assert.equal(calls[0].kind, 'program');
+    assert.equal(calls[0].source, 'return document.title;');
     assert.equal(calls[0].tabId, 42);
     assert.equal(calls[1].kind, 'program');
     assert.equal(calls[1].source, 'return args[0];');
@@ -239,7 +239,8 @@ test('external JS fails closed when the rewrite service is absent, while trusted
     chromeApi, storageArea: chromeApi.storage.local, logger: { warn() {}, error() {}, debug() {} },
   });
   try {
-    await assert.rejects(runtime.handleRequest({ type: 'browser_evaluate_js', params: { tab_id: 42, expression: 'document.title' } }), { code: 'E_SCRIPT_REWRITE_UNAVAILABLE' });
+    assert.ok(!runtime.capabilities.includes('browser_evaluate_js'));
+    await assert.rejects(runtime.handleRequest({ type: 'browser_evaluate_js', params: { tab_id: 42, expression: 'document.title' } }), { code: 'E_UNKNOWN_TYPE' });
     await assert.rejects(runtime.handleRequest({ type: 'browser_run_js', params: { tab_id: 42, code: 'return 1;' } }), { code: 'E_SCRIPT_REWRITE_UNAVAILABLE' });
     const result = await runtime.handleRequest({ type: 'browser_get_html', params: { tab_id: 42 } });
     assert.equal(result.html, '<p>trusted inspection</p>');
