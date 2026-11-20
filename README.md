@@ -399,11 +399,15 @@ PI_BA_HOST=0.0.0.0 pi
 
 Then set the extension bridge URL to `ws://<wsl-ip>:7878`.
 
+## Pi tab targeting
+
+Create a background tab with `browser_create_tab` (the default) and pass its returned ID as `tab_id` to every tab-scoped tool. Inspection tools do not navigate; use `browser_navigate` first. To intentionally bring a tab forward, use `browser_switch_tab` or create it with `active: true`. Screenshots and tasks do not switch tabs. Console and network buffering starts when the bridge arms the requested tab; it does not attach to unrelated open tabs.
+
 ## Pi scripts and native input
 
 Scripts supplied through Pi's `browser_evaluate_js` and `browser_run_js` tools go through AI translation into a validated action/read plan. External JavaScript is never executed directly. The interpreter sends mouse movement, clicks, typing, keys, shortcuts, pauses and scrolling through the input backend selected in extension settings, either CDP or Python. It scrolls off-screen elements into view and checks their coordinates before interaction. Native-input failures stop execution rather than switching to DOM events.
 
-Normal mode uses the browser LLM. Jev mode uses its configured helper LLM for script translation, while Jev continues to make task choices. Scripts and ordinary tasks use the same backend setting. CDP does not require Python installation. Only Python input requires the native host and affects the foreground desktop.
+Normal mode uses the browser LLM. Jev mode uses its configured helper LLM for script translation, while Jev continues to make task choices. CDP input can run against a background tab and does not require Python. Pi tasks require CDP because Python desktop input cannot be confined to `tab_id`. With Python selected, translated scripts can send input only while the requested tab and its window are already focused; they never activate it.
 
 The translator supports bounded actions, fixed DOM reads and result expressions. It rejects unsupported JavaScript instead of guessing or running it directly. Dedicated inspection tools remain available for broader read-only inspection without AI translation. Script timeouts default to 120 seconds and include translation time.
 

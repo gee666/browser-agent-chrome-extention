@@ -127,7 +127,8 @@ test('translated CDP click and key input works when no Python host is installed'
       return new CdpInputControlBridge({ bridge: { getActiveTabId: () => tabId }, transport });
     },
     createService: (options) => new NativeScriptService({ ...options, page: {
-      snapshot: async () => state, target: async () => state, assertActive: async () => {},
+      snapshot: async () => state, target: async () => state,
+      assertActive: async () => assert.fail('tab-scoped CDP input must work in the background'),
     } }),
   });
   try {

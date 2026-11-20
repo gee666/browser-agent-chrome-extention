@@ -38,6 +38,16 @@ function createProtocolError(code, message, details) {
   return error;
 }
 
+function requireTabId(tabId) {
+  if (!Number.isSafeInteger(tabId) || tabId <= 0) {
+    throw createProtocolError('E_VALIDATION', 'A positive integer tab_id is required; use the ID returned by browser_create_tab or browser_list_tabs');
+  }
+  return tabId;
+}
+
+const NON_TAB_REQUESTS = new Set(['browser_create_tab', 'browser_list_tabs', 'browser_reload_extension']);
+const URL_REQUESTS = new Set(['browser_create_tab', 'browser_navigate', 'browser_clear_site_data', 'browser_run_task']);
+
 function normalizeWaitUntil(waitUntil) {
   if (!waitUntil) return 'settle';
   if (['load', 'networkidle', 'settle', 'none'].includes(waitUntil)) {
@@ -288,7 +298,6 @@ export function createPiBridgeRuntime({
   });
 
   let hooksAttached = false;
-  let warmed = false;
   async function executeInTab(tabId, mode, params = {}) {
     const [{ result } = {}] = await scriptingApi.executeScript({
       target: { tabId },
@@ -305,38 +314,13 @@ export function createPiBridgeRuntime({
     return await tabsApi.get(tabId).catch(() => null);
   }
 
-  async function resolveTarget(options = {}) {
-    let resolved;
-
-    if (typeof options.tabId === 'number') {
-      const tab = await getTab(options.tabId);
-      if (!tab) {
-        throw createProtocolError('E_NO_ACTIVE_TAB', `Tab ${options.tabId} was not found`, { tabId: options.tabId });
-      }
-      resolved = { tabId: tab.id, tab };
-    } else {
-      const [tab] = await tabsApi.query({ active: true, currentWindow: true }).catch(() => []);
-      if (!tab || typeof tab.id !== 'number') {
-        throw createProtocolError('E_NO_ACTIVE_TAB', 'No active tab is available');
-      }
-      resolved = { tabId: tab.id, tab };
+  async function resolveTarget({ tabId } = {}) {
+    requireTabId(tabId);
+    const tab = await getTab(tabId);
+    if (tab?.id !== tabId) {
+      throw createProtocolError('E_NO_ACTIVE_TAB', `Tab ${tabId} was not found`, { tabId });
     }
-
-    return resolved;
-  }
-
-  async function focusTab(tabId) {
-    const tab = await tabsApi.update(tabId, { active: true }).catch((error) => {
-      throw createProtocolError('E_NO_ACTIVE_TAB', `Failed to focus tab ${tabId}`, error);
-    });
-    if (tab?.windowId && windowsApi?.update) {
-      try {
-        await windowsApi.update(tab.windowId, { focused: true });
-      } catch {
-        // best effort only
-      }
-    }
-    return tab;
+    return { tabId, tab };
   }
 
   async function waitForTabSettled(tabId, { waitUntil = 'settle', timeoutMs = DEFAULT_WAIT_TIMEOUT_MS, skipImmediateComplete = false } = {}) {
@@ -465,7 +449,6 @@ export function createPiBridgeRuntime({
   }
 
   async function captureScreenshot({ tabId, selector, fullPage, waitUntil, format, quality, maxWidth }) {
-    await focusTab(tabId);
     await waitForTabSettled(tabId, { waitUntil, timeoutMs: 20_000 });
     let clip;
     if (selector) {
@@ -668,17 +651,9 @@ export function createPiBridgeRuntime({
   }
 
   async function warmUp() {
+    // Attach event listeners only. Debugger subscriptions are armed on demand
+    // for the requested tab, not for unrelated tabs in the user's browser.
     attachHooks();
-    if (warmed) return;
-    warmed = true;
-    // Restore live CDP subscriptions after service-worker restart / re-enable.
-    // Without this, previously-opened tabs would only get re-armed when a later
-    // request happens to touch them, leaving a silent observability gap.
-    try {
-      await observability.armExistingTabs();
-    } catch (error) {
-      logger.warn?.('[pi-bridge] failed to arm existing tabs during warmUp', error);
-    }
   }
 
   async function setEnabled(enabled) {
@@ -687,7 +662,6 @@ export function createPiBridgeRuntime({
       return;
     }
 
-    warmed = false;
     await observability.stop().catch((error) => {
       logger.warn?.('[pi-bridge] failed to stop observability while disabling bridge', error);
     });
@@ -721,7 +695,6 @@ export function createPiBridgeRuntime({
 
   const readOnlyHandlers = createReadOnlyHandlers({
     resolveTarget,
-    navigate: async ({ tabId, url, waitUntil }) => await navigate({ tabId, url, waitUntil, timeoutMs: DEFAULT_WAIT_TIMEOUT_MS }),
     captureScreenshot,
     getHtml: async ({ tabId, selector, selectorAll, strip, maxBytes }) => await executeInTab(tabId, 'html', { selector, selectorAll, strip, maxBytes }),
     getDomInfo: async ({ tabId, selector, selectorAll, limit, include }) => await executeInTab(tabId, 'domInfo', { selector, selectorAll, limit, include }),
@@ -736,13 +709,10 @@ export function createPiBridgeRuntime({
     consoleBuffer: observability.consoleBuffer,
     networkBuffer: observability.networkBuffer,
     resolveTabId: async (params = {}) => {
-      const target = await resolveTarget({ tabId: params.tab_id, useActiveTab: params.use_active_tab === true });
+      const target = await resolveTarget({ tabId: params.tab_id });
       await observability.armTab(target.tabId).catch((error) => {
         logger.warn?.('[pi-bridge] failed to arm observability for tab', { tabId: target.tabId, error });
       });
-      if (typeof params.url === 'string' && params.url) {
-        await navigate({ tabId: target.tabId, url: params.url, waitUntil: 'settle', timeoutMs: DEFAULT_WAIT_TIMEOUT_MS });
-      }
       return target.tabId;
     },
   });
@@ -758,39 +728,20 @@ export function createPiBridgeRuntime({
         logger.warn?.('[pi-bridge] failed to arm observability for tab', { tabId, error });
       });
     },
-    resolveDefaultTabId: async () => (await resolveTarget()).tabId,
     waitForTabSettled,
   });
 
+  const handlers = { ...taskHandlers, ...readOnlyHandlers, ...observabilityHandlers, ...jsNavigationHandlers };
   const dispatcher = createBridgeDispatcher({
-    handlers: {
-      ...taskHandlers,
-      ...readOnlyHandlers,
-      ...observabilityHandlers,
-      ...jsNavigationHandlers,
-    },
+    handlers,
     serialRequestTypes: SERIAL_REQUEST_TYPES,
-    tabIdResolver: async (frame) => {
-      const params = frame?.params || {};
-      const explicit = params.tab_id;
-      if (typeof explicit === 'number') return explicit;
-      try {
-        return (await resolveTarget({ tabId: params.tab_id, useActiveTab: params.use_active_tab === true })).tabId;
-      } catch {
-        return null;
-      }
-    },
+    tabIdResolver: (frame) => frame?.params?.tab_id ?? null,
     logger,
   });
 
   return {
     inspector,
-    capabilities: Object.freeze(Object.keys({
-      ...taskHandlers,
-      ...readOnlyHandlers,
-      ...observabilityHandlers,
-      ...jsNavigationHandlers,
-    })),
+    capabilities: Object.freeze(Object.keys(handlers)),
     async warmUp() {
       await warmUp();
     },
@@ -798,10 +749,21 @@ export function createPiBridgeRuntime({
       await setEnabled(enabled);
     },
     async handleRequest(frame) {
+      const type = frame?.type;
+      if (Object.hasOwn(handlers, type) && !NON_TAB_REQUESTS.has(type)) {
+        requireTabId(frame.params?.tab_id);
+        if (frame.params.use_active_tab || frame.params.useActiveTab) {
+          throw createProtocolError('E_VALIDATION', 'Active-tab targeting is not supported; use tab_id');
+        }
+        if (frame.params.url != null && !URL_REQUESTS.has(type)) {
+          throw createProtocolError('E_VALIDATION', 'This request cannot navigate; use browser_navigate with tab_id first');
+        }
+      }
       await warmUp();
       return await dispatcher.handle(frame);
     },
     async createAgentBrowserBridge(targetTabId) {
+      requireTabId(targetTabId);
       const bridge = new BrowserBridge();
       bridge.getActiveTabId = async () => targetTabId;
       await observability.armTab(targetTabId).catch((error) => {
@@ -813,12 +775,7 @@ export function createPiBridgeRuntime({
         });
         await navigate({ tabId: targetTabId, url, waitUntil: 'settle', timeoutMs });
       };
-      // Task-tab-aware screenshot: the inherited BrowserBridge.takeScreenshot()
-      // uses chrome.tabs.captureVisibleTab(), which captures whatever tab the
-      // user is currently looking at — not necessarily the task tab. Capture
-      // via the existing CDP session against the task tab id so screenshots
-      // remain scoped to the task even when the user switches tabs. Only fall
-      // back to captureVisibleTab() if the CDP path fails entirely.
+      // Never fall back to captureVisibleTab(): the visible tab can belong to the user.
       bridge.takeScreenshot = async () => {
         try {
           const cdpResult = await inspector.send(targetTabId, 'Page.captureScreenshot', {
@@ -831,27 +788,14 @@ export function createPiBridgeRuntime({
           }
           logger.warn?.('[pi-bridge] CDP screenshot returned no data for task tab', { tabId: targetTabId });
         } catch (error) {
-          logger.warn?.('[pi-bridge] CDP screenshot failed, falling back to captureVisibleTab', { tabId: targetTabId, error });
+          logger.warn?.('[pi-bridge] CDP screenshot failed for task tab', { tabId: targetTabId, error });
         }
-        // Last-resort fallback to the inherited behavior.
-        return await new Promise((resolve) => {
-          try {
-            chromeApi.tabs.captureVisibleTab(null, { format: 'png' }, (dataUrl) => {
-              if (chromeApi.runtime?.lastError || !dataUrl) {
-                resolve(null);
-                return;
-              }
-              resolve(dataUrl);
-            });
-          } catch {
-            resolve(null);
-          }
-        });
+        return null;
       };
       return bridge;
     },
     async resolveRunTaskTab(params = {}) {
-      return await resolveTarget({ tabId: params.tabId ?? params.tab_id, useActiveTab: params.useActiveTab ?? params.use_active_tab });
+      return await resolveTarget({ tabId: params.tab_id });
     },
     async dispose() {
       await observability.stop().catch(() => {});

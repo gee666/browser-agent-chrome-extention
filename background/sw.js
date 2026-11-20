@@ -93,7 +93,7 @@ const piBridgeRuntime = createPiBridgeRuntime({
   logger: console,
   executeExternalScript: (request) => nativeScriptRuntime.executeExternalScript(request),
   async onRunTask(params) {
-    return await startAgentTask(params || {});
+    return await startAgentTask(params, { fromPi: true });
   },
 });
 
@@ -263,20 +263,24 @@ async function loadAgentConfig() {
   });
 }
 
+// A human starting a task from the extension UI selects the current tab.
+// Capture it once at the UI boundary; Pi requests never take this path.
+async function startPopupTask(params) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return await startAgentTask({ ...params, tab_id: tab?.id });
+}
+
 async function startAgentTask({
   taskId = null,
   task,
   debugMode = false,
   url = null,
-  tabId = null,
-  tab_id = null,
-  useActiveTab = false,
-  use_active_tab = false,
+  tab_id,
   maxIterations: maxIterationsOverride = null,
   max_iterations = null,
   useVision = null,
   use_vision = null,
-} = {}) {
+} = {}, { fromPi = false } = {}) {
   if (nativeScriptRuntime.busy) {
     throw createTaskError('E_BUSY', 'Desktop input is owned by a browser script');
   }
@@ -330,6 +334,10 @@ async function startAgentTask({
       chrome.storage.local.set({ inputBackend: DEFAULT_INPUT_BACKEND });
     }
 
+    if (fromPi && inputBackend === 'native') {
+      throw createTaskError('E_INPUT_BACKEND', 'Pi browser tasks require CDP input: Python desktop input cannot be confined to tab_id');
+    }
+
     const llm = createProvider(config);
     if (config.decisionMode === 'jev' && typeof core.testJevConnection !== 'function') {
       throw new Error('Jev requires a browser-agent-core revision with Jev support. Select normal LLM mode until that core revision is available.');
@@ -338,16 +346,12 @@ async function startAgentTask({
     taskRun.decisionTrace = [];
     await chrome.storage.local.set({ agentDecisionTrace: [] });
     throwIfCancelled(taskRun, 'decision setup');
-    const target = await piBridgeRuntime.resolveRunTaskTab({
-      tabId: tabId ?? tab_id,
-      useActiveTab: useActiveTab || use_active_tab,
-    });
+    const target = await piBridgeRuntime.resolveRunTaskTab({ tab_id });
     throwIfCancelled(taskRun, 'tab resolution');
 
     const bridge = await piBridgeRuntime.createAgentBrowserBridge(target.tabId);
     throwIfCancelled(taskRun, 'bridge creation');
 
-    await chrome.tabs.update(target.tabId, { active: true }).catch(() => {});
     if (url) {
       try {
         await bridge.navigate(url);
@@ -869,7 +873,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       const task = buildTaskFromConversation(messages);
-      startAgentTask({ task, debugMode: !!message.debugMode, useActiveTab: true })
+      startPopupTask({ task, debugMode: !!message.debugMode })
         .catch((error) => console.warn('[sw] chat task failed', error));
       sendResponse({ ok: true, started: true });
     })().catch((error) => sendResponse({ ok: false, error: error.message }));
@@ -886,7 +890,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     }
 
-    startAgentTask({ task: message.task, debugMode: message.debugMode, useActiveTab: true })
+    startPopupTask({ task: message.task, debugMode: message.debugMode })
       .catch((error) => {
         console.warn('[sw] start_task failed', error);
       });

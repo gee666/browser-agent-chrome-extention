@@ -114,39 +114,51 @@ function inferMode(func) {
   return 'unknown';
 }
 
-test('default requests reuse the active tab without creating, pinning, or closing tabs', async () => {
+test('tab-scoped tools reject missing or invalid IDs before accessing Chrome tabs', async () => {
   const { chromeApi } = createChromeStub();
-  const mutations = [];
-  chromeApi.tabs.create = async (params) => { mutations.push(['create', params]); return { id: 99 }; };
-  chromeApi.tabs.update = async (...args) => { mutations.push(['update', ...args]); };
-  chromeApi.tabs.remove = async (...args) => { mutations.push(['remove', ...args]); };
-  // A saved dedicated tab from an older version must not affect targeting.
-  chromeApi.storage.local._store.set('piBridge.agentTabId', 99);
-  let activeId = 42;
-  chromeApi.tabs.query = async () => [{ id: activeId, url: 'https://active.test/' }];
-  const runtime = createPiBridgeRuntime({ chromeApi, storageArea: chromeApi.storage.local, logger: { warn() {}, error() {}, debug() {} } });
+  for (const method of ['get', 'query', 'create', 'update', 'remove']) {
+    chromeApi.tabs[method] = async () => assert.fail(`must not invoke tabs.${method}`);
+  }
+  const runtime = createPiBridgeRuntime({ chromeApi, storageArea: chromeApi.storage.local });
   try {
-    await runtime.warmUp();
-    await runtime.handleRequest({ type: 'browser_get_html', params: {} });
-    assert.equal((await runtime.resolveRunTaskTab()).tabId, 42);
-    activeId = 43;
-    assert.equal((await runtime.resolveRunTaskTab()).tabId, 43);
-    assert.equal((await runtime.resolveRunTaskTab({ tab_id: 42 })).tabId, 42);
-    await runtime.handleRequest({ type: 'browser_list_tabs', params: {} });
-    assert.deepEqual(mutations, []);
+    for (const type of runtime.capabilities) {
+      if (['browser_list_tabs', 'browser_create_tab', 'browser_reload_extension'].includes(type)) continue;
+      for (const tab_id of [undefined, 0, -1, 1.5, '42']) {
+        await assert.rejects(runtime.handleRequest({ type, params: { tab_id } }), { code: 'E_VALIDATION' });
+      }
+    }
+    await assert.rejects(runtime.resolveRunTaskTab(), { code: 'E_VALIDATION' });
+    await assert.rejects(runtime.handleRequest({ type: 'browser_get_html', params: { tab_id: 42, use_active_tab: true } }), { code: 'E_VALIDATION' });
   } finally {
     await runtime.dispose();
   }
 });
 
-test('no active tab reports an error instead of creating a placeholder tab', async () => {
-  const { chromeApi } = createChromeStub();
-  chromeApi.tabs.query = async () => [];
-  chromeApi.tabs.create = async () => { assert.fail('must not create a default tab'); };
-  const runtime = createPiBridgeRuntime({ chromeApi, storageArea: chromeApi.storage.local, logger: { warn() {}, error() {}, debug() {} } });
+test('switching back to a meeting does not redirect agent reads or navigation', async () => {
+  const { chromeApi, scriptingCalls } = createChromeStub({ scripts: { domInfo: async () => ({ elements: [] }) } });
+  const search = 'https://search.test/?q=custom+apps';
+  const tabs = new Map([
+    [42, { id: 42, url: 'https://teams.example/meeting', active: true }],
+    [99, { id: 99, url: 'about:blank', active: false }],
+  ]);
+  const updates = [];
+  chromeApi.tabs.get = async (id) => tabs.get(id);
+  chromeApi.tabs.query = async () => assert.fail('must not resolve against the current tab');
+  chromeApi.tabs.update = async (id, props) => {
+    updates.push([id, props]);
+    Object.assign(tabs.get(id), props);
+    return tabs.get(id);
+  };
+  const runtime = createPiBridgeRuntime({ chromeApi, storageArea: chromeApi.storage.local });
   try {
-    await assert.rejects(runtime.resolveRunTaskTab(), { code: 'E_NO_ACTIVE_TAB' });
-    await assert.rejects(runtime.handleRequest({ type: 'browser_get_html', params: {} }), { code: 'E_NO_ACTIVE_TAB' });
+    await runtime.handleRequest({ type: 'browser_navigate', params: { tab_id: 99, url: search, wait_until: 'none' } });
+    await assert.rejects(runtime.handleRequest({ type: 'browser_get_dom_info', params: { url: search, selector: '.result' } }), { code: 'E_VALIDATION' });
+    await assert.rejects(runtime.handleRequest({ type: 'browser_get_dom_info', params: { tab_id: 99, url: search, selector: '.result' } }), { code: 'E_VALIDATION' });
+    await runtime.handleRequest({ type: 'browser_get_dom_info', params: { tab_id: 99, selector: '.result' } });
+    assert.deepEqual(scriptingCalls.map(({ target }) => target), [{ tabId: 99 }]);
+    assert.deepEqual(updates, [[99, { url: search }]]);
+    assert.equal(tabs.get(42).url, 'https://teams.example/meeting');
+    assert.equal(tabs.get(42).active, true);
   } finally {
     await runtime.dispose();
   }
@@ -161,6 +173,29 @@ test('browser_create_tab creates only the requested tab, without a default place
     const result = await runtime.handleRequest({ type: 'browser_create_tab', params: { url: 'https://requested.test/', wait_until: 'none' } });
     assert.equal(result.tabId, 99);
     assert.deepEqual(created, [{ url: 'https://requested.test/', active: false, pinned: false }]);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('only explicit switch changes focus; screenshots still target a background tab', async () => {
+  const focus = [];
+  const tab = { id: 42, windowId: 12, status: 'complete', active: false };
+  const { chromeApi } = createChromeStub({ tab, inspectorSends: {
+    'Page.captureScreenshot': async ({ source }) => {
+      assert.equal(source.tabId, 42);
+      throw new Error('simulated capture failure');
+    },
+  } });
+  chromeApi.tabs.update = async (...args) => { focus.push(['tab', ...args]); return tab; };
+  chromeApi.windows.update = async (...args) => { focus.push(['window', ...args]); };
+  const runtime = createPiBridgeRuntime({ chromeApi, storageArea: chromeApi.storage.local });
+  try {
+    await assert.rejects(runtime.handleRequest({ type: 'browser_get_screenshot', params: { tab_id: 42, wait_until: 'load' } }),
+      /Failed to capture screenshot for tab 42/);
+    assert.deepEqual(focus, []);
+    await runtime.handleRequest({ type: 'browser_switch_tab', params: { tab_id: 42, wait_until: 'none' } });
+    assert.deepEqual(focus, [['tab', 42, { active: true }], ['window', 12, { focused: true }]]);
   } finally {
     await runtime.dispose();
   }
@@ -182,7 +217,7 @@ test('external JS requests reach the injected rewrite service without raw browse
     },
   });
   try {
-    const read = await runtime.handleRequest({ type: 'browser_evaluate_js', params: { expression: 'document.title', world: 'main' } });
+    const read = await runtime.handleRequest({ type: 'browser_evaluate_js', params: { tab_id: 42, expression: 'document.title', world: 'main' } });
     const run = await runtime.handleRequest({ type: 'browser_run_js', params: { code: 'return args[0];', args: ['Example'], tab_id: 42 } });
     assert.equal(read.value, 'Example');
     assert.equal(run.value, 'Example');
@@ -204,9 +239,9 @@ test('external JS fails closed when the rewrite service is absent, while trusted
     chromeApi, storageArea: chromeApi.storage.local, logger: { warn() {}, error() {}, debug() {} },
   });
   try {
-    await assert.rejects(runtime.handleRequest({ type: 'browser_evaluate_js', params: { expression: 'document.title' } }), { code: 'E_SCRIPT_REWRITE_UNAVAILABLE' });
-    await assert.rejects(runtime.handleRequest({ type: 'browser_run_js', params: { code: 'return 1;' } }), { code: 'E_SCRIPT_REWRITE_UNAVAILABLE' });
-    const result = await runtime.handleRequest({ type: 'browser_get_html', params: {} });
+    await assert.rejects(runtime.handleRequest({ type: 'browser_evaluate_js', params: { tab_id: 42, expression: 'document.title' } }), { code: 'E_SCRIPT_REWRITE_UNAVAILABLE' });
+    await assert.rejects(runtime.handleRequest({ type: 'browser_run_js', params: { tab_id: 42, code: 'return 1;' } }), { code: 'E_SCRIPT_REWRITE_UNAVAILABLE' });
+    const result = await runtime.handleRequest({ type: 'browser_get_html', params: { tab_id: 42 } });
     assert.equal(result.html, '<p>trusted inspection</p>');
     assert.equal(scriptingCalls.length, 1);
   } finally {
@@ -314,7 +349,7 @@ test('createAgentBrowserBridge screenshots the task tab via CDP, not captureVisi
   assert.equal(captureVisibleTabCalls.length, 0, 'captureVisibleTab must not be used when CDP succeeds');
 });
 
-test('createAgentBrowserBridge falls back to captureVisibleTab only when CDP capture fails', async () => {
+test('createAgentBrowserBridge fails closed instead of capturing the visible user tab', async () => {
   const inspectorSends = {
     'Page.captureScreenshot': async () => {
       throw new Error('debugger not attached');
@@ -326,6 +361,6 @@ test('createAgentBrowserBridge falls back to captureVisibleTab only when CDP cap
   const bridge = await runtime.createAgentBrowserBridge(42);
   const shot = await bridge.takeScreenshot();
 
-  assert.ok(shot.startsWith('data:image/png;base64,'));
-  assert.equal(captureVisibleTabCalls.length, 1, 'fallback must engage when CDP capture throws');
+  assert.equal(shot, null);
+  assert.equal(captureVisibleTabCalls.length, 0);
 });

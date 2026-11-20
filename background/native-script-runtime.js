@@ -58,7 +58,7 @@ export function createNativeScriptRuntime({
         throwIfAborted(request.signal);
         inputControl = await createInputControl({ config, tabId: request.tabId });
         throwIfAborted(request.signal);
-        const service = createService({ llm, inputControl });
+        const service = createService({ llm, inputControl, requiresActiveTab: !(inputControl instanceof CdpInputControlBridge) });
         return await service.executeExternalScript(request);
       } finally {
         request.signal?.removeEventListener('abort', onAbort);
