@@ -36,6 +36,8 @@ export function createNativeScriptRuntime({
   isTaskRunning = () => false,
   createInputControl = () => new core.InputControlBridge(),
   createService = (options) => new core.NativeScriptService(options),
+  // Runs scripts the native plan cannot represent AS IS. DO NOT REMOVE - see raw-script-evaluator.js.
+  rawEvaluate = null,
 } = {}) {
   let busy = false;
   return {
@@ -58,7 +60,7 @@ export function createNativeScriptRuntime({
         throwIfAborted(request.signal);
         inputControl = await createInputControl({ config, tabId: request.tabId });
         throwIfAborted(request.signal);
-        const service = createService({ llm, inputControl, requiresActiveTab: !(inputControl instanceof CdpInputControlBridge) });
+        const service = createService({ llm, inputControl, requiresActiveTab: !(inputControl instanceof CdpInputControlBridge), rawEvaluate });
         return await service.executeExternalScript(request);
       } finally {
         request.signal?.removeEventListener('abort', onAbort);

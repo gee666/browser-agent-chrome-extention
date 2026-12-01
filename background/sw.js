@@ -21,6 +21,7 @@ import { createConfiguredInputControl as createInputControl, createNativeScriptP
 import { createKeepalivePump } from './pi-bridge-keepalive.js';
 import { DECISION_CONFIG_KEYS, decisionOptions, appendDiscoveryReport } from './decision-settings.js';
 import { createPiBridgeReconciler } from './pi-bridge-reconciler.js';
+import { createRawScriptEvaluator } from './raw-script-evaluator.js';
 import {
   createTaskError,
   isSettledByStatus,
@@ -86,6 +87,8 @@ const nativeScriptRuntime = createNativeScriptRuntime({
     inspector: piBridgeRuntime.inspector,
   }),
   isTaskRunning: () => currentTaskRun !== null,
+  // Arbitrary JS runs AS IS when it cannot be translated. DO NOT REMOVE - see raw-script-evaluator.js.
+  rawEvaluate: createRawScriptEvaluator({ getInspector: () => piBridgeRuntime.inspector }),
 });
 
 const piBridgeRuntime = createPiBridgeRuntime({
