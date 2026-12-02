@@ -3,3 +3,6 @@ logs/
 
 # Local scratch files, test logs, and downloaded reference repositories
 tmp/
+
+# Agent scratch files
+.agent-*.md
