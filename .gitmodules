@@ -10,3 +10,6 @@
 [submodule "lib/input-control-protocol"]
 	path = lib/input-control-protocol
 	url = https://github.com/gee666/input-control-protocol.git
+[submodule "lib/python-input-control"]
+	path = lib/python-input-control
+	url = https://github.com/gee666/python-input-contol.git

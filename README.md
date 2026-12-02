@@ -4,13 +4,19 @@ An LLM-driven browser automation framework built on Chrome Extensions and [`pyth
 
 You describe a task in plain language. The agent opens the page, reads every interactive element, asks an LLM what to do, and performs the actions using real OS-level mouse and keyboard input — not JavaScript injection.
 
-## Repositories in this folder
+## Repository layout
+
+This repository is the Chrome extension (load this folder unpacked). Its dependencies are git submodules under `lib/`:
 
 | Folder | Role |
 |---|---|
-| `python-input-control` | Python native messaging host — executes OS-level mouse, keyboard, scroll. Complete, no changes needed. |
-| `browser-agent-core` | Reusable JS framework — page extraction, LLM providers, action executor, agent loop. Install as a git submodule. |
-| `browser-agent-ext` | Reference Chrome extension — popup UI + wires the framework. Use as a template for your own extensions. |
+| `lib/browser-agent-core` | Reusable JS framework — page extraction, LLM providers, action executor, agent loop. |
+| `lib/browser-agent-input-control` | CDP input backend (`chrome.debugger`), no native host needed. |
+| `lib/input-control-protocol` | Shared input-control protocol spec. |
+| `lib/pi-browser-agent-bridge` | Bridge to the pi coding agent extension. |
+| `lib/python-input-control` | Python native messaging host — executes OS-level mouse, keyboard, scroll. |
+
+Clone with `git clone --recurse-submodules`, or run `git submodule update --init` after cloning.
 
 ---
 
@@ -80,7 +86,7 @@ The native host installs **once per machine** — no extension ID is required at
 install time. You'll grant access to specific extension IDs in step 3.
 
 ```bash
-cd python-input-control
+cd lib/python-input-control
 python3 install.py
 ```
 
